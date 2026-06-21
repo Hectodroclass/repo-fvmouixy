@@ -1,0 +1,877 @@
+import:
+    net.citizensnpcs.api.CitizensAPI
+    net.citizensnpcs.trait.SkinTrait
+    org.bukkit.entity.EntityType
+    eu.decentsoftware.holograms.api.DHAPI
+    org.bukkit.configuration.file.YamlConfiguration
+    com.google.gson.JsonObject
+    com.google.gson.JsonParser
+    com.google.gson.GsonBuilder
+    java.io.File
+    java.io.FileReader
+    java.io.FileWriter
+
+options:
+    world_name: waterworld
+    quest_line_id: sister_lily_intro
+    npc_name: Сестра Лили
+    npc_skin_url: https://s.namemc.com/i/2e159499ffe81b20.png
+    chat_timeout: 60
+    registration_watch_seconds: 300
+    quest_file: plugins/Skript/scripts/data/quests.json
+
+function loadQuests() :: object:
+    set {_f} to new File("{@quest_file}")
+    if {_f}.exists() is false:
+        return new JsonObject()
+    set {_r} to new FileReader({_f})
+    set {_j} to JsonParser.parseReader({_r})
+    {_r}.close()
+    if {_j} is null:
+        return new JsonObject()
+    return {_j}.getAsJsonObject()
+
+function saveQuests(data: object):
+    set {_f} to new File("{@quest_file}")
+    {_f}.getParentFile().mkdirs()
+    set {_b} to new GsonBuilder()
+    {_b}.setPrettyPrinting()
+    set {_w} to new FileWriter({_f})
+    {_w}.write({_b}.create().toJson({_data}))
+    {_w}.close()
+
+function savePlayerState(p: player, stage: text, done: boolean):
+    set {_all} to loadQuests()
+    set {_o} to new JsonObject()
+    {_o}.addProperty("stage", {_stage})
+    {_o}.addProperty("completed", {_done})
+    if {_done} is true:
+        {_o}.addProperty("completed_at", "%now%")
+    {_all}.add("%uuid of {_p}%", {_o})
+    saveQuests({_all})
+
+function setQuestState(p: player, stage: text):
+    set {quest.state.status::%uuid of {_p}%} to "active"
+    set {quest.state.stage::%uuid of {_p}%} to {_stage}
+    savePlayerState({_p}, {_stage}, false)
+
+function completeQuestLine(p: player):
+    set {quest.line.completed::%uuid of {_p}%} to true
+    set {quest.state.status::%uuid of {_p}%} to "completed"
+    set {quest.state.stage::%uuid of {_p}%} to "completed"
+    savePlayerState({_p}, "{@quest_line_id}", true)
+
+function hasCompletedQuestLine(p: player) :: boolean:
+    if {quest.line.completed::%uuid of {_p}%} is true:
+        return true
+    if {quest.state.status::%uuid of {_p}%} is "completed":
+        set {quest.line.completed::%uuid of {_p}%} to true
+        return true
+    return false
+
+function loadQuestState(p: player):
+    set {_all} to loadQuests()
+    set {_uuid} to "%uuid of {_p}%"
+    if {_all}.has({_uuid}) is false:
+        stop
+    set {_o} to {_all}.getAsJsonObject({_uuid})
+    set {_el} to {_o}.get("stage")
+    if {_el} is null:
+        stop
+    if {_el}.isJsonNull() is true:
+        stop
+    set {_stage} to {_el}.getAsString()
+    set {_compEl} to {_o}.get("completed")
+    if {_compEl} is not null:
+        if {_compEl}.getAsBoolean() is true:
+            set {quest.line.completed::%uuid of {_p}%} to true
+            set {quest.state.status::%uuid of {_p}%} to "completed"
+            set {quest.state.stage::%uuid of {_p}%} to "completed"
+            stop
+    if {_stage} is "reset":
+        stop
+    if {_stage} is "sister_lily_birthday" or {_stage} is "sister_lily_church":
+        set {_stage} to "church_walk"
+    set {quest.state.status::%uuid of {_p}%} to "active"
+    set {quest.state.stage::%uuid of {_p}%} to {_stage}
+
+function resetQuestLine(p: player):
+    clearQuest({_p})
+    delete {quest.line.completed::%uuid of {_p}%}
+    delete {quest.state.status::%uuid of {_p}%}
+    delete {quest.state.stage::%uuid of {_p}%}
+    savePlayerState({_p}, "reset", false)
+
+function forceQuestEndpoint(p: player, endpoint: text):
+    resetQuestLine({_p})
+    wait 5 ticks
+    if {_endpoint} is "church":
+        set {quest.state.stage::%uuid of {_p}%} to "church_walk"
+        startTutorialQuest({_p})
+        stop
+    if {_endpoint} is "complete":
+        completeQuestLine({_p})
+        stop
+    startTutorialQuest({_p})
+
+function msg(p: player, type: text, t: text):
+    if {_type} is "npc":
+        send "<gradient:#FF69B4:#FF1494>[Сестра Лили] </gradient>&f%{_t}%" to {_p}
+    else if {_type} is "player":
+        send "<#55FF55>[Вы] &f%{_t}%" to {_p}
+    else if {_type} is "succ":
+        send "<gradient:#00FF00:#006400>%{_t}%</gradient>" to {_p}
+    else if {_type} is "err":
+        send "<gradient:#FF0000:#8B0000>%{_t}%</gradient>" to {_p}
+    else:
+        send "<gradient:#FFD700:#FFA500>%{_t}%</gradient>" to {_p}
+
+function questSound(p: player, type: text):
+    if {_type} is "npc":
+        play sound "entity.experience_orb.pickup" to {_p}
+    else if {_type} is "levelup":
+        play sound "entity.player.levelup" to {_p}
+    else if {_type} is "complete":
+        play sound "ui.toast.challenge_complete" to {_p}
+    else if {_type} is "chime":
+        play sound "block.note_block.chime" to {_p}
+    else if {_type} is "click":
+        play sound "ui.button.click" to {_p}
+    else if {_type} is "tp":
+        play sound "entity.enderman.teleport" to {_p}
+
+function qAction(p: player, t: text):
+    send action bar "<#FFD700>&lКвест &8│ <#FFCC33>%{_t}%" to {_p}
+
+function clearMetas(p: player, tags: texts):
+    loop {_tags::*}:
+        clear metadata tag loop-value of {_p}
+
+on script load:
+    set {_g::quest} to "Quest"
+    set {_g::asta} to "Asta"
+    set {_g::yuno} to "Yuno"
+    set {_g::admin} to "Admin"
+    set {_g::owner} to "Owner"
+    loop {_g::*}:
+        execute console command "lp creategroup %loop-index%"
+        execute console command "lp group %loop-index% setdisplayname %loop-value%"
+
+on script unload:
+    loop all players:
+        clear metadata tag "q_registration_watch" of loop-player
+        if metadata tag "q_active" of loop-player is set:
+            clearQuest(loop-player)
+
+function isRaLPRegistered(p: player) :: boolean:
+    if {quest.ralp.registered::%uuid of {_p}%} is true:
+        return true
+    set {_f} to new File("plugins/RaLP/config.yml")
+    if {_f}.exists() is false:
+        return false
+    set {_cfg} to YamlConfiguration.loadConfiguration({_f})
+    if {_cfg}.contains("players.%uuid of {_p}%") is true:
+        set {quest.ralp.registered::%uuid of {_p}%} to true
+        return true
+    return false
+
+function qLoc(key: text) :: location:
+    set {_w} to world "{@world_name}"
+    if {_key} is "start":
+        return location(344.5, -51.0, -727.3, {_w})
+    if {_key} is "storage":
+        return location(335.4, -52.0, -715.3, {_w})
+    if {_key} is "sister":
+        return location(332.6, -52.0, -725.7, {_w})
+    if {_key} is "center":
+        return location(341.0, -52.0, -727.4, {_w})
+    if {_key} is "spawn":
+        return location(344, -52, -737, {_w})
+    if {_key} is "cook":
+        return location(332.6, -52.0, -729.7, {_w})
+    if {_key} is "cam":
+        return location(334.7, -51.0, -727.6, {_w}, -90, 10)
+    return location(340, -52, -727, {_w})
+
+function navBar(p: player, target: location, label: text):
+    set {_l} to {_p}'s location
+    set {_dx} to x-coord of {_target} - x-coord of {_l}
+    set {_dz} to z-coord of {_target} - z-coord of {_l}
+    set {_dist} to sqrt(({_dx} * {_dx}) + ({_dz} * {_dz}))
+    if {_dist} < 3:
+        qAction({_p}, "&a%{_label}%: вы на месте")
+        stop
+    qAction({_p}, "Идите к точке: &f%{_label}% &8- &e%round({_dist})%м")
+
+function dist2d(a: location, b: location) :: number:
+    set {_dx} to x-coord of {_a} - x-coord of {_b}
+    set {_dz} to z-coord of {_a} - z-coord of {_b}
+    return sqrt(({_dx} * {_dx}) + ({_dz} * {_dz}))
+
+function faceFlat(npc: object, t: location):
+    set {_l} to {_npc}.getStoredLocation()
+    {_npc}.faceLocation(location(x-coord of {_t}, y-coord of {_l}, z-coord of {_t}, world of {_l}))
+
+function npcNavSetup(npc: object) :: object:
+    set {_nav} to {_npc}.getNavigator()
+    set {_par} to {_nav}.getDefaultParameters()
+    {_par}.speed(1.0)
+    {_par}.updatePathRate(10)
+    {_par}.distanceMargin(0.4)
+    return {_nav}
+
+function npcUnstuck(p: player, npc: object, npcLoc: location, target: location, stuck: number):
+    set {_last} to metadata tag "q_nlast" of {_p}
+    set {_res} to {_stuck}
+    if {_last} is not set:
+        set metadata tag "q_nlast" of {_p} to {_npcLoc}
+        set {_res} to 0
+    else:
+        if distance between {_npcLoc} and {_last} >= 0.05:
+            set metadata tag "q_nlast" of {_p} to {_npcLoc}
+            set {_res} to 0
+        else:
+            add 1 to {_res}
+            if {_res} > 40:
+                {_npc}.getNavigator().setTarget({_target})
+                set {_res} to 0
+    set metadata tag "q_unstuck_res" of {_p} to {_res}
+
+function destroyQuestNpc(p: player):
+    set {_npc} to metadata tag "q_npc" of {_p}
+    if {_npc} is not null:
+        {_npc}.getNavigator().cancelNavigation()
+        {_npc}.destroy()
+    clear metadata tag "q_npc" of {_p}
+    set {_h} to metadata tag "q_holo" of {_p}
+    if {_h} is not null:
+        {_h}.delete()
+    clearMetas({_p}, "q_holo" and "q_text")
+
+function syncHolo(p: player, kind: text):
+    if {_kind} is "npc":
+        set {_src} to metadata tag "q_npc" of {_p}
+        set {_title} to "&d&l{@npc_name}"
+        set {_id} to "q_%uuid of {_p}%"
+        set {_tag} to "q_holo"
+    else:
+        set {_src} to metadata tag "q_dummy" of {_p}
+        set {_title} to "&b&l%{_p}.getName()%"
+        set {_id} to "qd_%uuid of {_p}%"
+        set {_tag} to "q_holo_dummy"
+    if {_src} is null:
+        stop
+    set {_loc} to {_src}.getStoredLocation().clone().add(0, 2.7, 0)
+    set {_text} to metadata tag "q_text" of {_p}
+    set {_h} to DHAPI.getHologram({_id})
+    if {_h} is null:
+        clear metadata tag {_tag} of {_p}
+        set {_h} to DHAPI.createHologram({_id}, {_loc})
+        DHAPI.addHologramLine({_h}, {_title})
+        if {_text} is set:
+            DHAPI.addHologramLine({_h}, {_text})
+        set metadata tag {_tag} of {_p} to {_h}
+        stop
+    set metadata tag {_tag} of {_p} to {_h}
+    {_h}.setLocation({_loc})
+    set {_page} to DHAPI.getHologramPage({_h}, 0)
+    if {_page} is null:
+        stop
+    set {_lines} to {_page}.getLines()
+    if {_text} is set:
+        if {_lines}.size() < 2:
+            DHAPI.addHologramLine({_h}, {_text})
+        else:
+            DHAPI.setHologramLine({_h}, 1, {_text})
+    else if {_lines}.size() > 1:
+        DHAPI.removeHologramLine({_h}, 1)
+
+function clearQuest(p: player):
+    if {_p} is not online:
+        stop
+    clear metadata tag "q_active" of {_p}
+    clear metadata tag "q_church" of {_p}
+    destroyQuestNpc({_p})
+    cleanupCook({_p})
+    cleanupChurch({_p})
+    send action bar "" to {_p}
+    clearMetas({_p}, "q_chat", "q_cook", "q_ans", "q_nlast", "q_unstuck_res" and "q_interact_res")
+    wait 5 ticks
+    send action bar "" to {_p}
+
+function cleanupCook(p: player):
+    remove jump boost from {_p}
+    remove slowness from {_p}
+    remove blindness from {_p}
+    set {_p}'s walk speed to 0.2
+    set {_p}'s fly speed to 0.1
+    set gamemode of {_p} to survival
+    set {_d} to metadata tag "q_dummy" of {_p}
+    if {_d} is not null:
+        set {_h} to metadata tag "q_holo_dummy" of {_p}
+        clear metadata tag "q_holo_dummy" of {_p}
+        if {_h} is not null:
+            {_h}.delete()
+        {_d}.destroy()
+        clear metadata tag "q_dummy" of {_p}
+    set {_w} to world "{@world_name}"
+    make {_p} see block at location(332.6, -50.9, -726.5, {_w}) as air
+    make {_p} see block at location(332.6, -50.9, -728.6, {_w}) as air
+    clear metadata tag "q_cook" of {_p}
+
+function cleanupChurch(p: player):
+    clear fastboard of {_p}
+    send action bar "" to {_p}
+    remove paper from {_p}
+    remove feather from {_p}
+    clearMetas({_p}, "q_church", "q_stage", "q_items", "q_busy", "q_walk", "q_board" and "q_interact_res")
+
+function cookSound(p: player, step: number):
+    if {_step} is 1:
+        play sound "block.composter.fill" with volume 1 and pitch 0.9 to {_p}
+    else if {_step} is 2:
+        play sound "block.wet_sponge.break" with volume 0.8 and pitch 1.3 to {_p}
+    else if {_step} is 3:
+        play sound "block.furnace.fire_crackle" with volume 1 to {_p}
+    else if {_step} is 4:
+        play sound "block.brewing_stand.brew" with volume 0.9 to {_p}
+    else:
+        play sound "entity.generic.splash" with volume 0.7 to {_p}
+        play sound "block.note_block.bell" with volume 0.8 to {_p}
+
+function menuCook(p: player):
+    if metadata tag "q_cook" of {_p} is not set:
+        set metadata tag "q_cook" of {_p} to 0
+    create a gui with virtual chest inventory with size 3 named "&d&lГотовка пюре":
+        make gui slot (integers from 0 to 26) with black stained glass pane named " "
+        set {_cur} to metadata tag "q_cook" of {_p}
+        make gui slot 13 with potion named "&bПрогресс" with lore "&7%{_cur}% из 5"
+        make gui slot 16 with bowl named "&fМиска" with lore "&7Для подачи"
+        make gui slot 10 with potato named "&eКартошка" with lore "&7Кликни, чтобы добавить":
+            set {_n} to (metadata tag "q_cook" of {_p}) + 1
+            cookSound({_p}, {_n})
+            if {_n} >= 5:
+                clear metadata tag "q_cook" of {_p}
+                close {_p}'s inventory
+                finishCook({_p})
+            else:
+                set metadata tag "q_cook" of {_p} to {_n}
+                make gui slot 13 with potion named "&bПрогресс" with lore "&7%{_n}% из 5"
+    open last gui to {_p}
+
+function spawnClone(p: player, loc: location):
+    set {_n} to CitizensAPI.getNPCRegistry().createNPC(EntityType.PLAYER, "%{_p}.getName()%")
+    set metadata tag "q_dummy" of {_p} to {_n}
+    {_n}.spawn({_loc})
+    wait 5 ticks
+    {_n}.getOrAddTrait(SkinTrait.class).setSkinPersistent({_p})
+    {_n}.setAlwaysUseNameHologram(false)
+    wait 5 ticks
+    set {_e} to {_n}.getEntity()
+    if {_e} is set:
+        hide {_e} from all players
+        reveal {_e} to {_p}
+
+function setupCookCam(p: player):
+    if metadata tag "q_active" of {_p} is not set:
+        stop
+    spawnClone({_p}, qLoc("cook"))
+    if metadata tag "q_dummy" of {_p} is null:
+        msg({_p}, "err", "Ошибка клона!")
+        clearQuest({_p})
+        stop
+    apply blindness 255 to {_p} for 15 ticks
+    apply slowness 255 to {_p} for 1 hour
+    wait 5 ticks
+    teleport {_p} to qLoc("cam")
+    set gamemode of {_p} to spectator
+    set metadata tag "q_cam_lock" of {_p} to qLoc("cam")
+    wait 5 ticks
+    set metadata tag "q_text" of {_p} to "Я сам решил подготовить для сестры место диктации, чтобы всё выглядело достойно."
+    syncHolo({_p}, "dummy")
+    msg({_p}, "player", "Я сам решил подготовить для сестры место диктации, чтобы всё выглядело достойно.")
+    questSound({_p}, "npc")
+    wait 2 seconds
+    clear metadata tag "q_text" of {_p}
+    syncHolo({_p}, "dummy")
+    set {_w} to world "{@world_name}"
+    set {_c1} to location(332.6, -50.9, -726.5, {_w})
+    set {_c2} to location(332.6, -50.9, -728.6, {_w})
+    make {_p} see block at {_c1} as white carpet
+    make {_p} see block at {_c2} as white carpet
+    loop 6 times:
+        if metadata tag "q_active" of {_p} is not set:
+            stop
+        draw 5 enchanted hit particles at {_c1}
+        draw 5 enchanted hit particles at {_c2}
+        draw 3 of smoke at {_c1} with offset vector(0.2, 0.1, 0.2)
+        play sound "block.furnace.fire_crackle" with volume 0.5 at {_c1} to {_p}
+        play sound "block.wool.place" with volume 0.4 at {_c2} to {_p}
+        wait 10 ticks
+    remove slowness from {_p}
+    set gamemode of {_p} to adventure
+    apply slowness 255 to {_p} for 1 hour
+    menuCook({_p})
+
+function finishCook(p: player):
+    cleanupCook({_p})
+    questSound({_p}, "chime")
+    apply blindness 255 to {_p} for 10 ticks
+    wait 2 ticks
+    teleport {_p} to location(332.6, -52.0, -729.7, world "{@world_name}", 90, 5)
+    msg({_p}, "player", "Я сделал!")
+    questSound({_p}, "complete")
+    wait 2 seconds
+    set metadata tag "q_text" of {_p} to "Ну хорошо, умничка! Это очень правильно, когда всё сделано своими руками. Я пока доделаю на всю семью, а ты иди отдыхай."
+    syncHolo({_p}, "npc")
+    msg({_p}, "npc", "Ну хорошо, умничка! Это очень правильно, когда всё сделано своими руками. Я пока доделаю на всю семью, а ты иди отдыхай.")
+    wait 3 seconds
+    msg({_p}, "succ", "&aКвест с готовкой завершён!")
+    questSound({_p}, "levelup")
+    setQuestState({_p}, "church_walk")
+    clear metadata tag "q_text" of {_p}
+    syncHolo({_p}, "npc")
+    startChurch({_p})
+
+function spawnLily(p: player, loc: location):
+    set {_npc} to CitizensAPI.getNPCRegistry().createNPC(EntityType.PLAYER, "{@npc_name}")
+    {_npc}.spawn({_loc})
+    set metadata tag "q_npc" of {_p} to {_npc}
+    execute console command "npc skin --id %({_npc}.getId())% --url {@npc_skin_url}"
+    wait 3 ticks
+    set {_e} to {_npc}.getEntity()
+    if {_e} is set:
+        hide {_e} from all players
+        reveal {_e} to {_p}
+
+function runNpcPath(p: player, npc: object, path: objects, waitLoc: location, waitDist: number):
+    set {_nav} to npcNavSetup({_npc})
+    set {_pathSize} to 4
+    {_nav}.setTarget({_path::1})
+    set metadata tag "q_nlast" of {_p} to {_npc}.getStoredLocation()
+    set {_i} to 1
+    set {_done} to false
+    set {_stuck} to 0
+    while metadata tag "q_active" of {_p} is set:
+        wait 2 ticks
+        syncHolo({_p}, "npc")
+        set {_ploc} to {_p}'s location
+        if distance between {_ploc} and {_waitLoc} > {_waitDist}:
+            navBar({_p}, {_waitLoc}, "Кухня")
+        else if {_done} is false:
+            qAction({_p}, "На кухне. Ожидаем Сестру Лили")
+        if {_done} is true:
+            if distance between {_ploc} and {_waitLoc} <= {_waitDist}:
+                setupCookCam({_p})
+                stop
+        else:
+            set {_loc} to {_npc}.getStoredLocation()
+            set {_tgt} to {_path::%{_i}%}
+            set {_d} to dist2d({_tgt}, {_loc})
+            npcUnstuck({_p}, {_npc}, {_loc}, {_tgt}, {_stuck})
+            set {_stuck} to metadata tag "q_unstuck_res" of {_p}
+            if {_i} < {_pathSize}:
+                if {_d} < 2.0:
+                    add 1 to {_i}
+                    {_nav}.setTarget({_path::%{_i}%})
+            else if {_d} < 1.5:
+                set {_done} to true
+                {_nav}.cancelNavigation()
+                faceFlat({_npc}, {_waitLoc})
+            else if {_npc}.getNavigator().isNavigating() is false:
+                {_nav}.setTarget({_path::%{_i}%})
+
+function sceneDialog(p: player):
+    set {_npc} to metadata tag "q_npc" of {_p}
+    faceFlat({_npc}, {_p}'s location)
+    set metadata tag "q_chat" of {_p} to true
+    set metadata tag "q_text" of {_p} to "Ооо! Солнышко, ты уже проснулся?"
+    syncHolo({_p}, "npc")
+    msg({_p}, "npc", "Ооо! Солнышко, ты уже проснулся?")
+    send "<gradient:#87CEEB:#4682B4>  Напиши в чат: да или нет</gradient>" to {_p}
+    questSound({_p}, "npc")
+    set {_t} to 0
+    while metadata tag "q_chat" of {_p} is true:
+        wait 10 ticks
+        add 10 to {_t}
+        if {_t} > ({@chat_timeout} * 20):
+            msg({_p}, "err", "Ты уснул! Квест прерван.")
+            clearQuest({_p})
+            stop
+    if metadata tag "q_active" of {_p} is not set:
+        stop
+    set {_ans} to metadata tag "q_ans" of {_p}
+    set {_r} to "Завтра у тебя праздник — день рождения! Пошли готовить!"
+    set {_pos::*} to "да", "yes", "ага" and "конечно"
+    loop {_pos::*}:
+        if {_ans} contains loop-value:
+            set {_r} to "Умничка! Завтра отметим твое 15-ти летие! Пошли готовить!"
+    set metadata tag "q_text" of {_p} to {_r}
+    syncHolo({_p}, "npc")
+    msg({_p}, "npc", {_r})
+    wait 4 seconds
+    clear metadata tag "q_text" of {_p}
+    syncHolo({_p}, "npc")
+    set {_w} to world "{@world_name}"
+    set {_path::1} to location(328.0, -52.0, -734.1, {_w})
+    set {_path::2} to location(328.8, -52.0, -725.4, {_w})
+    set {_path::3} to location(332.5, -52.0, -723.9, {_w})
+    set {_path::4} to location(332.540, -52.0, -725.605, {_w})
+    msg({_p}, "info", "Сестра Лили пошла на кухню. Следуй за ней!")
+    runNpcPath({_p}, {_npc}, {_path::*}, qLoc("cook"), 3)
+
+function questIntro(p: player):
+    set {_npc} to metadata tag "q_npc" of {_p}
+    set {_mid} to location(336.6, -52.0, -737.0, world "{@world_name}")
+    set {_nav} to npcNavSetup({_npc})
+    {_nav}.setTarget({_mid})
+    set metadata tag "q_nlast" of {_p} to {_npc}.getStoredLocation()
+    set {_phase} to 1
+    set {_stuck} to 0
+    set {_ft} to 0
+    while metadata tag "q_active" of {_p} is set:
+        wait 2 ticks
+        syncHolo({_p}, "npc")
+        set {_loc} to {_npc}.getStoredLocation()
+        if {_phase} is 1:
+            set {_tgt} to {_mid}
+            qAction({_p}, "Сестра Лили идёт к вам")
+        else:
+            set {_tgt} to {_p}'s location
+            qAction({_p}, "Сестра Лили подходит")
+            add 1 to {_ft}
+            if {_ft} > 5:
+                {_nav}.setTarget({_tgt})
+                set {_ft} to 0
+            else if {_npc}.getNavigator().isNavigating() is false:
+                {_nav}.setTarget({_tgt})
+                set {_ft} to 0
+        set {_d} to dist2d({_tgt}, {_loc})
+        npcUnstuck({_p}, {_npc}, {_loc}, {_tgt}, {_stuck})
+        set {_stuck} to metadata tag "q_unstuck_res" of {_p}
+        if {_phase} is 1:
+            if {_d} < 2:
+                set {_phase} to 2
+                {_nav}.setTarget({_p}'s location)
+        else if {_d} < 2.5:
+            {_nav}.cancelNavigation()
+            sceneDialog({_p})
+            stop
+
+function startTutorialQuest(p: player):
+    if {_p} is not online:
+        stop
+    if hasCompletedQuestLine({_p}) is true:
+        stop
+    if metadata tag "q_active" of {_p} is set:
+        stop
+    set {_stage} to {quest.state.stage::%uuid of {_p}%}
+    set metadata tag "q_active" of {_p} to true
+    set {_start} to qLoc("spawn")
+    {_start}.getChunk().load(true)
+    teleport {_p} to {_start}
+    set {_church::*} to "church_walk", "go_to_start_point", "take_paper_and_quill", "return_paper_and_quill", "talk_to_sister" and "final_dialog"
+    if {_church::*} contains {_stage}:
+        setQuestState({_p}, "church_walk")
+        spawnLily({_p}, qLoc("sister"))
+        startChurch({_p})
+        stop
+    setQuestState({_p}, "intro")
+    spawnLily({_p}, {_start})
+    msg({_p}, "succ", "Сестра Лили идёт к тебе...")
+    questSound({_p}, "chime")
+    wait 20 ticks
+    questIntro({_p})
+
+function waitForRegistrationAndStartQuest(p: player):
+    if {_p} is not online:
+        stop
+    if hasCompletedQuestLine({_p}) is true:
+        stop
+    if metadata tag "q_registration_watch" of {_p} is set:
+        stop
+    set metadata tag "q_registration_watch" of {_p} to true
+    set {_checks} to {@registration_watch_seconds} / 2
+    loop {_checks} times:
+        if {_p} is not online:
+            clear metadata tag "q_registration_watch" of {_p}
+            stop
+        if hasCompletedQuestLine({_p}) is true:
+            clear metadata tag "q_registration_watch" of {_p}
+            stop
+        if metadata tag "q_active" of {_p} is set:
+            clear metadata tag "q_registration_watch" of {_p}
+            stop
+        if isRaLPRegistered({_p}) is true:
+            clear metadata tag "q_registration_watch" of {_p}
+            wait 10 ticks
+            startTutorialQuest({_p})
+            stop
+        wait 2 seconds
+    clear metadata tag "q_registration_watch" of {_p}
+
+function inChurch(p: player) :: boolean:
+    set {_x} to x-coord of {_p}'s location
+    set {_z} to z-coord of {_p}'s location
+    if {_x} < 306.4:
+        return false
+    if {_x} > 375.7:
+        return false
+    if {_z} < -753.6:
+        return false
+    if {_z} > -701.2:
+        return false
+    return true
+
+function churchBoard(p: player, took: boolean, placed: boolean):
+    set title of {_p}'s fastboard to "&dПомочь Сестре"
+    set line 1 of {_p}'s fastboard to "&7подготовить вечернюю"
+    set line 2 of {_p}'s fastboard to "&7церемонию"
+    set line 3 of {_p}'s fastboard to " "
+    if {_took} is true:
+        set line 4 of {_p}'s fastboard to "&a✔ Взять бумагу и перо"
+    else:
+        set line 4 of {_p}'s fastboard to "&e○ Взять бумагу и перо"
+    set line 5 of {_p}'s fastboard to " "
+    if {_placed} is true:
+        set line 6 of {_p}'s fastboard to "&a✔ Положить на место диктации"
+    else:
+        set line 6 of {_p}'s fastboard to "&e○ Положить на место диктации"
+
+function churchInteract(p: player, mode: text):
+    set metadata tag "q_interact_res" of {_p} to false
+    if metadata tag "q_busy" of {_p} is set:
+        stop
+    set metadata tag "q_busy" of {_p} to true
+    set {_anchor} to {_p}'s location
+    set {_t} to 0
+    while {_t} < 80:
+        if metadata tag "q_church" of {_p} is not set:
+            clear metadata tag "q_busy" of {_p}
+            stop
+        if distance between {_p}'s location and {_anchor} > 3:
+            msg({_p}, "err", "Ты отошёл! Взаимодействие прервано.")
+            clear metadata tag "q_busy" of {_p}
+            stop
+        set {_s} to floor({_t} / 20) + 1
+        if {_s} > 4:
+            set {_s} to 4
+        qAction({_p}, "Взаимодействие: &f%{_s}%/4 сек")
+        if {_mode} is "take":
+            draw 5 happy villager particles at {_anchor}
+            play sound "block.wool.hit" with volume 0.6 at {_anchor} to {_p}
+            play sound "entity.item.pickup" with volume 0.4 at {_anchor} to {_p}
+        else:
+            draw 5 enchanted hit particles at {_anchor}
+            play sound "block.note_block.harp" with volume 0.7 at {_anchor} to {_p}
+            play sound "entity.item.pickup" with volume 0.5 at {_anchor} to {_p}
+        add 1 to {_t}
+        wait 1 tick
+    qAction({_p}, "&aГотово")
+    questSound({_p}, "npc")
+    clear metadata tag "q_busy" of {_p}
+    set metadata tag "q_interact_res" of {_p} to true
+
+function finishChurch(p: player):
+    completeQuestLine({_p})
+    cleanupChurch({_p})
+    clear metadata tag "q_active" of {_p}
+    destroyQuestNpc({_p})
+    msg({_p}, "succ", "&aКвестовая линия завершена!")
+    questSound({_p}, "complete")
+    wait 3 ticks
+    send action bar "" to {_p}
+
+function startChurch(p: player):
+    if {_p} is not online:
+        stop
+    setQuestState({_p}, "church_walk")
+    set metadata tag "q_church" of {_p} to true
+    set metadata tag "q_stage" of {_p} to "church_walk"
+    set metadata tag "q_walk" of {_p} to 0
+    set {_npc} to metadata tag "q_npc" of {_p}
+    if {_npc} is not null:
+        {_npc}.getNavigator().cancelNavigation()
+        teleport {_npc} to qLoc("sister")
+        faceFlat({_npc}, qLoc("start"))
+    msg({_p}, "info", "Прогуляйтесь по церкви — не покидайте её территорию.")
+    churchLoop({_p})
+
+function churchLoop(p: player):
+    set {_last} to {_p}'s location
+    while metadata tag "q_church" of {_p} is set:
+        if metadata tag "q_active" of {_p} is not set:
+            stop
+        if {_p} is not online:
+            stop
+        wait 2 ticks
+        if inChurch({_p}) is false:
+            teleport {_p} to qLoc("center")
+            msg({_p}, "err", "Не покидай территорию церкви!")
+            questSound({_p}, "tp")
+        set {_stage} to metadata tag "q_stage" of {_p}
+        set {_ploc} to {_p}'s location
+        set {_moved} to distance between {_ploc} and {_last}
+        if {_moved} > 0.08:
+            add {_moved} to metadata tag "q_walk" of {_p}
+        set {_last} to {_ploc}
+        if {_stage} is "church_walk":
+            qAction({_p}, "Прогуляйтесь по церкви")
+            if metadata tag "q_walk" of {_p} >= 25:
+                set metadata tag "q_stage" of {_p} to "go_to_start_point"
+                setQuestState({_p}, "go_to_start_point")
+                questSound({_p}, "levelup")
+        else if {_stage} is "go_to_start_point":
+            navBar({_p}, qLoc("start"), "Место церемонии")
+            if distance between {_ploc} and qLoc("start") < 3:
+                set metadata tag "q_stage" of {_p} to "take_paper_and_quill"
+                setQuestState({_p}, "take_paper_and_quill")
+                set metadata tag "q_board" of {_p} to true
+                churchBoard({_p}, false, false)
+                questSound({_p}, "levelup")
+                msg({_p}, "info", "Возьми бумагу и перо со склада!")
+        else if {_stage} is "take_paper_and_quill":
+            if metadata tag "q_busy" of {_p} is not set:
+                if metadata tag "q_interact_res" of {_p} is true:
+                    clear metadata tag "q_interact_res" of {_p}
+                    give 1 paper to {_p}
+                    give 1 feather to {_p}
+                    set metadata tag "q_items" of {_p} to true
+                    set metadata tag "q_stage" of {_p} to "return_paper_and_quill"
+                    setQuestState({_p}, "return_paper_and_quill")
+                    churchBoard({_p}, true, false)
+                    msg({_p}, "succ", "Ты взял бумагу и перо!")
+                else:
+                    navBar({_p}, qLoc("storage"), "Склад")
+                    if distance between {_ploc} and qLoc("storage") < 3:
+                        churchInteract({_p}, "take")
+        else if {_stage} is "return_paper_and_quill":
+            if metadata tag "q_busy" of {_p} is not set:
+                if metadata tag "q_interact_res" of {_p} is true:
+                    clear metadata tag "q_interact_res" of {_p}
+                    remove paper from {_p}
+                    remove feather from {_p}
+                    clear metadata tag "q_items" of {_p}
+                    set metadata tag "q_stage" of {_p} to "talk_to_sister"
+                    setQuestState({_p}, "talk_to_sister")
+                    churchBoard({_p}, true, true)
+                    msg({_p}, "succ", "Бумага и перо на месте!")
+                else:
+                    navBar({_p}, qLoc("start"), "Место диктации")
+                    if distance between {_ploc} and qLoc("start") < 3:
+                        churchInteract({_p}, "place")
+        else if {_stage} is "talk_to_sister":
+            navBar({_p}, qLoc("sister"), "Сестра Лили")
+            if distance between {_ploc} and qLoc("sister") < 3:
+                qAction({_p}, "Поговорите с Сестрой Лили: &fПКМ")
+        else if {_stage} is "completed":
+            stop
+
+every 2 ticks:
+    loop all players:
+        if metadata tag "q_cook" of loop-player is set:
+            set {_lock} to metadata tag "q_cam_lock" of loop-player
+            if {_lock} is set:
+                if distance between loop-player's location and {_lock} > 0.05:
+                    teleport loop-player to {_lock}
+
+on rightclick on an entity:
+    if metadata tag "q_stage" of player is not "talk_to_sister":
+        stop
+    set {_npc} to metadata tag "q_npc" of player
+    if {_npc} is null:
+        stop
+    if {_npc}.getEntity() is not event-entity:
+        stop
+    set metadata tag "q_stage" of player to "completed"
+    setQuestState(player, "final_dialog")
+    msg(player, "npc", "Что такое, солнышко?")
+    questSound(player, "npc")
+    wait 2 seconds
+    msg(player, "player", "Я сам подготовил место диктации для церемонии!")
+    wait 2 seconds
+    msg(player, "npc", "Спасибо, родной! Ты очень помог. Церемония будет прекрасной!")
+    questSound(player, "npc")
+    wait 2 seconds
+    finishChurch(player)
+
+on drop:
+    if metadata tag "q_items" of player is set:
+        if event-item is paper or feather:
+            cancel event
+            msg(player, "err", "Нельзя выбросить квестовый предмет!")
+
+on chat:
+    if metadata tag "q_chat" of player is true:
+        cancel event
+        set metadata tag "q_ans" of player to message in lower case
+        clear metadata tag "q_chat" of player
+        msg(player, "info", "  → Ответ принят!")
+        questSound(player, "click")
+
+on inventory close:
+    if metadata tag "q_cook" of player is set:
+        msg(player, "err", "Ты ещё не доделал пюре!")
+        wait 1 tick
+        menuCook(player)
+
+on join:
+    wait 20 ticks
+    if isRaLPRegistered(player) is true:
+        loadQuestState(player)
+        if hasCompletedQuestLine(player) is true:
+            stop
+        if {quest.state.status::%uuid of player%} is "active":
+            startTutorialQuest(player)
+            stop
+        stop
+    waitForRegistrationAndStartQuest(player)
+
+on quit:
+    clear metadata tag "q_registration_watch" of player
+    clearQuest(player)
+
+command /questadmin <text> [<player>]:
+    permission: op
+    trigger:
+        if arg-1 is "help":
+            send "&e/questadmin start <ник> &7- начать квест сначала" to player
+            send "&e/questadmin church <ник> &7- отправить на церемонию" to player
+            send "&e/questadmin stop <ник> &7- остановить активную сцену" to player
+            send "&e/questadmin complete <ник> &7- отметить квест завершённым" to player
+            send "&e/questadmin status [ник] &7- проверить статус квеста" to player
+            stop
+        if arg-1 is "status":
+            if arg-2 is set:
+                set {_t} to arg-2
+            else:
+                set {_t} to player
+            set {_d} to loadQuests()
+            set {_uuid} to "%uuid of {_t}%"
+            if {_d}.has({_uuid}) is false:
+                send "&cДанные квеста не найдены для %{_t}%." to player
+                stop
+            set {_o} to {_d}.getAsJsonObject({_uuid})
+            send "&aКвест %{_t}%: &f%{_o}%" to player
+            stop
+        if arg-2 is not set:
+            send "&cУкажи онлайн-игрока. /questadmin help" to player
+            stop
+        if arg-1 is "start":
+            forceQuestEndpoint(arg-2, "start")
+            send "&aКвест игрока %arg-2% запущен с начала." to player
+            stop
+        if arg-1 is "church":
+            forceQuestEndpoint(arg-2, "church")
+            send "&aИгрок %arg-2% отправлен на этап церемонии." to player
+            stop
+        if arg-1 is "stop":
+            clearQuest(arg-2)
+            send "&aАктивная сцена игрока %arg-2% остановлена." to player
+            stop
+        if arg-1 is "complete":
+            clearQuest(arg-2)
+            completeQuestLine(arg-2)
+            send "&aКвест игрока %arg-2% отмечен завершённым." to player
+            stop
+        send "&cНеизвестное действие. /questadmin help" to player
